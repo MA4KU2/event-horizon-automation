@@ -729,7 +729,26 @@ def _luma_feed(query: str, max_pages: int) -> list[dict]:
     return entries
 
 
-def _luma_event(source: dict, entry: dict, listing: str, feed_label: str) -> dict | None:
+# Luma sometimes gives the city only in the local script, with no English form.
+_LUMA_CITY_NAMES = {
+    "मुंबई": "Mumbai", "मुम्बई": "Mumbai", "नई दिल्ली": "New Delhi", "दिल्ली": "Delhi",
+    "बेंगलुरु": "Bengaluru", "ಬೆಂಗಳೂರು": "Bengaluru", "हैदराबाद": "Hyderabad",
+    "హైదరాబాద్": "Hyderabad", "पुणे": "Pune", "சென்னை": "Chennai", "دبي": "Dubai",
+    "新加坡": "Singapore",
+}
+_NON_LATIN = re.compile(r"[^\x00-\u024F\s.,'()&/-]")
+
+
+def _luma_city(raw: str, feed_city: str) -> str:
+    """English city name: known local spellings, else the city whose feed it came from."""
+    raw = (raw or "").strip()
+    if not raw or not _NON_LATIN.search(raw):
+        return raw
+    return _LUMA_CITY_NAMES.get(raw) or feed_city or raw
+
+
+def _luma_event(source: dict, entry: dict, listing: str, feed_label: str,
+                feed_city: str = "") -> dict | None:
     e = entry.get("event") or {}
     name = e.get("name") or ""
     if not name or not e.get("url"):
@@ -742,7 +761,7 @@ def _luma_event(source: dict, entry: dict, listing: str, feed_label: str) -> dic
     geo = e.get("geo_address_info") or {}
     if not _relevant(f"{name} {blurb}") or _LUMA_OFF_TOPIC.search(name):
         return None
-    city = geo.get("city") or ""
+    city = _luma_city(geo.get("city") or "", feed_city)
     loc_type = e.get("location_type") or ""
     delivery = "online" if loc_type == "online" else ("in_person" if loc_type == "offline" else "unknown")
     hosts = entry.get("hosts") or []
@@ -775,13 +794,13 @@ def luma(source: dict) -> list[dict]:
     events: list[dict] = []
     seen: set[str] = set()
 
-    def add(entries: list[dict], listing: str, label: str) -> None:
+    def add(entries: list[dict], listing: str, label: str, feed_city: str = "") -> None:
         for entry in entries:
             api_id = (entry.get("event") or {}).get("api_id") or ""
             if not api_id or api_id in seen:
                 continue
             seen.add(api_id)
-            ev = _luma_event(source, entry, listing, label)
+            ev = _luma_event(source, entry, listing, label, feed_city)
             if ev:
                 events.append(ev)
 
@@ -789,7 +808,7 @@ def luma(source: dict) -> list[dict]:
         for cat, listing in _LUMA_CATEGORIES.items():
             entries = _luma_feed(f"discover_category_api_id={cat}&latitude={lat}&longitude={lon}",
                                  _LUMA_PAGES_PER_FEED)
-            add(entries, listing, f"{cat.removeprefix('cat-').upper()} near {city}")
+            add(entries, listing, f"{cat.removeprefix('cat-').upper()} near {city}", city)
     add(_luma_feed("", 3), "https://luma.com/discover", "global Discover feed")
     return events
 
